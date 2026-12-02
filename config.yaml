@@ -1,0 +1,63 @@
+# Late-window favorite, maker-only, distance-gated -- 5m BTC Up/Down on Polymarket US
+timeframe: 5m
+
+# paper = simulate fills against real Polymarket US books (default)
+# live  = real orders; ALSO needs `run --live`, LWBOT_LIVE_CONFIRM and API keys (see README)
+mode: paper
+
+poll_seconds: 0.5
+vol_halflife_s: 600       # EWMA half-life for 1-second volatility
+data_dir: data
+log_dir: logs
+
+# Market discovery: leave the override empty to match on start/end time, or set a
+# template once `python -m lwbot markets` shows you the slug format, e.g. "btc-updown-5m-{start}"
+market_search_query: "Bitcoin Up or Down"
+market_slug_override: ""
+short_price_convention: long_side  # how BUY_SHORT (Down) prices are expressed; verify with `check`
+
+strategy:
+  quote_start_s: 90        # start quoting this many seconds before the close
+  quote_stop_s: 20          # cancel and stop quoting this many seconds before the close
+  k_sigma: 3.0              # distance gate: |ln(S/K)| > k * sigma_1s * sqrt(tau) + buffer
+  basis_buffer_bps: 3.0     # extra distance for Coinbase vs Chainlink basis
+  min_sigma_per_sqrt_s: 1.5e-5
+  ofi_lookback_s: 10         # taker-flow window for the order-flow filter
+  ofi_min_volume_btc: 0.5
+  ofi_max_against: 0.30
+  min_bid: 0.90
+  max_bid: 0.95
+  min_book_bid: 0.85        # the Polymarket book must agree this side is the favorite
+  min_edge: 0.01            # model P(win) minus bid, per share
+  requote_ticks: 1
+  # 1-minute candlestick filters (RSI, EMA 9/21, MACD, VWAP -> trend_score). null = off.
+  # `python -m lwbot retrain` switches them on only if they raise the replayed win rate.
+  ta_max_against: null      # e.g. 0.5: skip if the 1m trend points against our side
+  rsi_exhaustion: null      # e.g. 80: skip Up if RSI >= 80, Down if RSI <= 20
+  strike_mode: point        # point = price at the window open; twap60 = 60 s average
+
+risk:
+  shares: 1                 # per order. Raise to 5 if Polymarket US enforces a 5-share minimum
+  max_cost_usd: 1.50        # hard cap per trade
+  bankroll_usd: 10
+  max_daily_loss_usd: 5     # bot stops opening orders for the rest of the UTC day
+  max_trades_per_day: 100
+  max_feed_staleness_s: 3
+  kill_switch_file: STOP    # create this file to cancel and halt immediately
+
+# Self-tuning: re-fit k_sigma and max_bid from recent history (+ the bot's own fills)
+tune:
+  enabled: true
+  retrain_after_losses: 2   # consecutive losses that trigger a retrain
+  retrain_every_hours: 24   # plus a scheduled refresh (0 = off)
+  cooldown_s: 3600          # at most one retrain per hour
+  lookback_days: 7
+  k_grid: [2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0]
+  safety_margin: 0.01
+  min_gated: 30
+  max_bid_cap: 0.97
+  objective: consistency    # consistency = best worst-case win rate; profit = most $/day
+  min_signals_per_day: 2    # ignore settings that almost never trade
+  ta_against_grid: [null, 0.5, 0.0]   # trend-filter settings the tuner tries
+  rsi_exhaustion_grid: [null, 80]     # RSI-exhaustion settings the tuner tries
+  tuned_file: tuned.yaml

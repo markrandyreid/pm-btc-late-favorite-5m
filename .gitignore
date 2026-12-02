@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+data/
+logs/
+tuned.yaml
+STOP
+*.egg-info/
+.pytest_cache/
