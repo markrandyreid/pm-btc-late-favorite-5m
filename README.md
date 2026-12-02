@@ -168,6 +168,38 @@ every 100-400 trades, so a retrain that refit many parameters would mostly chase
 Set `SLACK_WEBHOOK_URL` to a Slack Incoming Webhook. The bot posts on start, every fill, every
 settlement (with day and total P&L and the loss streak), every retrain, and when the daily loss limit is hit.
 
+## Running on a Windows VM (recommended setup)
+
+Everything below is scripted in `deploy/windows/`. Open **PowerShell as Administrator** on the VM:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
+irm https://raw.githubusercontent.com/markrandyreid/pm-btc-late-favorite-15m/main/deploy/windows/install.ps1 -OutFile $env:TEMP\lwbot-install.ps1
+& $env:TEMP\lwbot-install.ps1
+```
+
+`install.ps1` sets up **both** bots under `C:\lwbot`:
+- installs Python 3.12 and Git with winget if needed, and syncs the Windows clock
+- clones both repos, creates a virtualenv for each, installs and runs the tests
+- asks once for an optional Slack webhook
+- calibrates each bot on the last 30 days of history (`gatestudy --ta`, then `retrain`)
+- registers a Task Scheduler task per bot (`lwbot-<repo>`) that starts at boot, restarts on
+  crash, and runs in **paper mode**
+
+Then, from `C:\lwbot\pm-btc-late-favorite-15m\deploy\windows`:
+
+| Script | What it does |
+|---|---|
+| `.\status.ps1` | task state, mode, halt state, last log lines and the validation report for each bot |
+| `.\go-live.ps1 -Bot <repo>` | asks for your API keys (stored only in `.env`, locked to your user), runs `lwbot check`, shows the report, asks you to type `GO LIVE <repo>`, then restarts that bot live |
+| `.\go-paper.ps1 [-Bot <repo>]` | back to paper mode |
+| `.\stop.ps1` | emergency halt: cancels resting orders and places nothing new (`-Resume` to undo, `-Kill` to stop the processes) |
+| `.\update.ps1` | pulls the latest code, re-runs the tests, restarts in the same mode (left halted if tests fail) |
+
+Logs live in each bot's `logs\` folder: `bot.log` (rotating), `trades.csv`, `orders.csv`,
+`windows.csv`, `markouts.csv`, `ticks.csv`, `tune_history.csv`, plus `supervisor.log` and
+`stderr.log` for crashes. A live bot cancels any order left over from a previous run when it starts.
+
 ## Going live
 
 Live orders require **all four** of these:

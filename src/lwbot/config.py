@@ -92,12 +92,12 @@ class Config:
         raw: dict[str, Any] = {}
         p = Path(path)
         if p.exists():
-            raw = yaml.safe_load(p.read_text()) or {}
+            raw = yaml.safe_load(p.read_text(encoding="utf-8-sig")) or {}
         strat_raw = raw.pop("strategy", None) or {}
         tune = TuneConfig(**(raw.pop("tune", None) or {}))
         tuned = p.parent / tune.tuned_file
         if tune.enabled and tuned.exists():  # tuner output overrides the hand-set values
-            strat_raw.update((yaml.safe_load(tuned.read_text()) or {}).get("strategy", {}))
+            strat_raw.update((yaml.safe_load(tuned.read_text(encoding="utf-8-sig")) or {}).get("strategy", {}))
         strat = StrategyConfig(**strat_raw)
         risk = RiskConfig(**(raw.pop("risk", None) or {}))
         cfg = Config(**raw, strategy=strat, risk=risk, tune=tune)

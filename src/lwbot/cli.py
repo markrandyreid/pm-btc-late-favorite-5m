@@ -10,6 +10,24 @@ import time
 from .config import Config
 
 
+def load_dotenv(path: str = ".env") -> None:
+    """Load KEY=VALUE lines from .env into the environment (existing variables win)."""
+    import os
+    from pathlib import Path
+
+    p = Path(path)
+    if not p.exists():
+        return
+    for line in p.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip().strip('"').strip("'")
+        if k and v and k not in os.environ:
+            os.environ[k] = v
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="lwbot", description="Late-window favorite maker bot")
     ap.add_argument("--config", default="config.yaml")
@@ -37,14 +55,27 @@ def main(argv: list[str] | None = None) -> None:
     rp.add_argument("--min-fills", type=int, default=200)
 
     a = ap.parse_args(argv)
+    load_dotenv()
+    import os
+    handlers: list[logging.Handler] = [] if os.environ.get("LWBOT_NO_CONSOLE") else [logging.StreamHandler()]
+    if a.cmd == "run":
+        from logging.handlers import RotatingFileHandler
+        from pathlib import Path
+        Path("logs").mkdir(exist_ok=True)
+        handlers.append(RotatingFileHandler("logs/bot.log", maxBytes=10_000_000, backupCount=5,
+                                            encoding="utf-8"))
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
     for noisy in ("httpx", "httpcore", "websockets"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     cfg = Config.load(a.config)
 
     if a.cmd == "run":
+        import os
+        from pathlib import Path
         from .bot import Bot
+        Path("logs").mkdir(exist_ok=True)
+        Path("logs/bot.pid").write_text(str(os.getpid()), encoding="utf-8")  # used by stop scripts
         bot = Bot(cfg, live=a.live, config_path=a.config)
         try:
             asyncio.run(bot.run())

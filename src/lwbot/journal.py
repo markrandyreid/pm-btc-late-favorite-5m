@@ -35,7 +35,7 @@ class Journal:
     def write(self, name: str, row: dict) -> None:
         p = self.path(name)
         new = not p.exists()
-        with p.open("a", newline="") as f:
+        with p.open("a", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=HEADERS[name], extrasaction="ignore")
             if new:
                 w.writeheader()

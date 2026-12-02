@@ -107,6 +107,11 @@ class Bot:
             await self.feed.bootstrap()
         except Exception as e:  # noqa: BLE001
             log.warning("volatility bootstrap failed (%s); waiting for live data", e)
+        if self.live:  # clear anything left resting by a previous run that was killed
+            try:
+                self.pm.cancel_all()
+            except Exception as e:  # noqa: BLE001
+                log.error("startup cancel_all failed: %s", e)
         feed_task = asyncio.create_task(self.feed.run())
         log.info("started: timeframe=%s mode=%s", self.cfg.timeframe, self.mode.upper())
         self.notify.send(f"started (k={self.cfg.strategy.k_sigma}, max_bid={self.cfg.strategy.max_bid})")

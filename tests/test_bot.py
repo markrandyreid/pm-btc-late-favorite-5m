@@ -126,3 +126,15 @@ def test_market_rules_fractional_min_and_half_cent_tick_ok(tmp_path):
     assert bot._rules_problem("x") is None
     pm.market_rules = lambda slug: {"min_qty": 0.01, "tick": 0.03}
     assert "tick" in bot._rules_problem("x")
+
+
+def test_load_dotenv(tmp_path, monkeypatch):
+    from lwbot.cli import load_dotenv
+    monkeypatch.delenv("LW_TEST_A", raising=False)
+    monkeypatch.setenv("LW_TEST_B", "keep")
+    p = tmp_path / ".env"
+    p.write_text('# c\nLW_TEST_A="x=1"\nLW_TEST_B=override\nEMPTY=\n', encoding="utf-8")
+    load_dotenv(str(p))
+    import os
+    assert os.environ["LW_TEST_A"] == "x=1" and os.environ["LW_TEST_B"] == "keep"
+    assert "EMPTY" not in os.environ

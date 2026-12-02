@@ -118,7 +118,7 @@ def retrain(cfg: Config, config_path: str = "config.yaml", reason: str = "manual
                                                        "max_bid": result["max_bid"],
                                                        "ta_max_against": result["ta_max_against"],
                                                        "rsi_exhaustion": result["rsi_exhaustion"]},
-                                          "fitted": result}, sort_keys=False))
+                                          "fitted": result}, sort_keys=False), encoding="utf-8")
     hist = Path(cfg.log_dir) / "tune_history.csv"
     hist.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame([result]).to_csv(hist, mode="a", header=not hist.exists(), index=False)
