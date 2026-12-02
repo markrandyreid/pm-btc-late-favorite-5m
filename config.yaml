@@ -6,6 +6,8 @@ timeframe: 5m
 mode: paper
 
 poll_seconds: 0.5
+# Exchanges whose trades are combined (median) into the BRTI stand-in price
+feed_venues: [coinbase, kraken, bitstamp, gemini]
 vol_halflife_s: 600       # EWMA half-life for 1-second volatility
 data_dir: data
 log_dir: logs
@@ -20,7 +22,7 @@ strategy:
   quote_start_s: 90        # start quoting this many seconds before the close
   quote_stop_s: 20          # cancel and stop quoting this many seconds before the close
   k_sigma: 3.0              # distance gate: |ln(S/K)| > k * sigma_1s * sqrt(tau) + buffer
-  basis_buffer_bps: 3.0     # extra distance for Coinbase vs Chainlink basis
+  basis_buffer_bps: 3.0     # extra distance for our composite vs the official BRTI
   min_sigma_per_sqrt_s: 1.5e-5
   ofi_lookback_s: 10         # taker-flow window for the order-flow filter
   ofi_min_volume_btc: 0.5
@@ -34,7 +36,7 @@ strategy:
   # `python -m lwbot retrain` switches them on only if they raise the replayed win rate.
   ta_max_against: null      # e.g. 0.5: skip if the 1m trend points against our side
   rsi_exhaustion: null      # e.g. 80: skip Up if RSI >= 80, Down if RSI <= 20
-  strike_mode: point        # point = price at the window open; twap60 = 60 s average
+  strike_mode: brti         # Polymarket US rule: avg of 60 one-second BRTI readings before open/close
 
 risk:
   shares: 1                 # per order; the bot checks each market's minimumTradeQty

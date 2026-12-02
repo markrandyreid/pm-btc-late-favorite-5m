@@ -5,8 +5,12 @@ when the gate first opens, does the leading side go on to win? The win rate is t
 highest average fill price the strategy can afford (maker orders pay no fee), so use it
 to pick `k_sigma` and `max_bid`.
 
-Caveats: Binance BTCUSDT is not the Chainlink stream Polymarket settles on, so near-strike
-outcomes can differ; and a gated second is not a fill (fills cluster where you're wrong).
+With strike_mode "brti" it applies Polymarket US's rule (strike and close are each the average
+of the 60 one-second readings in the minute before, rounded to the cent) and the same
+settlement projection as the live bot.
+
+Caveats: Binance BTCUSDT is not CF Benchmarks' BRTI, which Polymarket US settles on, so
+near-strike outcomes can differ; and a gated second is not a fill (fills cluster where you're wrong).
 Treat the result as an upper bound on the live win rate.
 """
 from __future__ import annotations
@@ -24,7 +28,7 @@ import numpy as np
 import pandas as pd
 
 from .config import StrategyConfig
-from .feed_coinbase import SAMPLE_S
+from .feed import BRTI_AVG_S as AVG, SAMPLE_S
 from .report import wilson
 from .ta import indicators
 
@@ -102,6 +106,28 @@ def sigma_series(close: pd.Series, halflife_s: float) -> pd.Series:
     return np.sqrt(var10 / SAMPLE_S)
 
 
+def projection_arrays(close: pd.Series, ends: np.ndarray, secs: np.ndarray, px: np.ndarray,
+                      taus: np.ndarray, mode: str) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorised strategy.settle_projection for every (window, second) in the replay."""
+    if mode == "point":
+        return px, np.broadcast_to(taus[None, :].astype(float), px.shape)
+    # brti and twap60 both settle on the average of seconds end-60 ... end-1
+    t0 = int(close.index[0])
+    first_avg = ends[:, None] - AVG
+    cs = np.concatenate([[0.0], np.cumsum(close.values)])  # cs[i] = sum of first i seconds
+    m = np.clip(secs - first_avg + 1, 0, AVG)
+    lo = np.clip(first_avg - t0, 0, None).astype(np.int64)
+    hi = np.clip(secs - t0 + 1, 0, None).astype(np.int64)
+    known_sum = np.where(m > 0, cs[hi] - cs[lo], 0.0)
+    r = AVG - m
+    inside = m > 0
+    center = np.where(inside, (known_sum + r * px) / AVG, px)
+    pre = np.maximum(first_avg - secs, 0)
+    tau_eff = np.where(inside, r * (r + 1) * (2 * r + 1) / (6 * AVG * AVG),
+                       pre + (AVG + 1) * (2 * AVG + 1) / (6 * AVG))
+    return center, tau_eff
+
+
 def study(close: pd.Series, window_len: int, s: StrategyConfig, k_grid: list[float],
           halflife_s: float = 900.0, bars: pd.DataFrame | None = None,
           ta_against_grid: list | None = None, rsi_grid: list | None = None) -> pd.DataFrame:
@@ -109,26 +135,35 @@ def study(close: pd.Series, window_len: int, s: StrategyConfig, k_grid: list[flo
     ta_against_grid = ta_against_grid or [None]
     rsi_grid = rsi_grid or [None]
     sig = sigma_series(close, halflife_s).clip(lower=s.min_sigma_per_sqrt_s)
-    ref = close if s.strike_mode == "point" else close.rolling(60).mean()
+    mode = s.strike_mode
+    ref = close if mode == "point" else close.rolling(AVG).mean()  # rolling mean ends at its index
     t0 = int(close.index[0])
     first = (t0 // window_len + 1) * window_len + 3600  # skip an hour for the vol warm-up
     starts = np.arange(first, int(close.index[-1]) - window_len, window_len)
-    if s.strike_mode == "point":
-        strike_t, close_t = starts, starts + window_len
-    else:  # 60 s average after the open / before the close
-        strike_t, close_t = starts + 59, starts + window_len - 1
+    ends = starts + window_len
+    if mode == "point":
+        strike_t, close_t = starts, ends
+    elif mode == "brti":  # average of the 60 readings in the minute BEFORE the open / close
+        strike_t, close_t = starts - 1, ends - 1
+    else:  # twap60: 60 s after the open / last 60 s up to the close
+        strike_t, close_t = starts + AVG - 1, ends - 1
     strike = ref.reindex(strike_t).values
     final = ref.reindex(close_t).values
+    if mode == "brti":  # Polymarket rounds both values to the cent
+        strike, final = np.round(strike, 2), np.round(final, 2)
     up_won = final >= strike
 
     taus = np.arange(int(s.quote_start_s), int(s.quote_stop_s), -1)  # seconds left
-    secs = (starts + window_len)[:, None] - taus[None, :]
+    secs = ends[:, None] - taus[None, :]
     px = close.reindex(secs.ravel()).values.reshape(secs.shape)
     sg = sig.reindex(secs.ravel()).values.reshape(secs.shape)
     ok = ~(np.isnan(px).any(1) | np.isnan(sg).any(1) | np.isnan(strike) | np.isnan(final))
     px, sg, strike_, up_won_ = px[ok], sg[ok], strike[ok], up_won[ok]
-    d = np.log(px / strike_[:, None])
-    scale = sg * np.sqrt(taus[None, :])
+    secs_ok = secs[ok]
+
+    center, tau_eff = projection_arrays(close, ends[ok], secs_ok, px, taus, mode)
+    d = np.log(center / strike_[:, None])
+    scale = sg * np.sqrt(np.maximum(tau_eff, 1e-9))
     buf = s.basis_buffer_bps / 1e4
     n_win = len(d)
 
@@ -136,7 +171,7 @@ def study(close: pd.Series, window_len: int, s: StrategyConfig, k_grid: list[flo
     use_ta = any(a is not None for a in ta_against_grid) or any(r is not None for r in rsi_grid)
     if use_ta:
         ind = indicators(bars if bars is not None else minute_bars(close))
-        last_bar = (secs[ok] // 60) * 60 - 60
+        last_bar = (secs_ok // 60) * 60 - 60
         trend = ind["trend_score"].reindex(last_bar.ravel()).values.reshape(last_bar.shape)
         rsi_v = ind["rsi"].reindex(last_bar.ravel()).values.reshape(last_bar.shape)
     up_side = d > 0

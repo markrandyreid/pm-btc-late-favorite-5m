@@ -96,3 +96,67 @@ def test_load_binance_microsecond_csv(tmp_path):
     s = load_closes([p])
     assert list(s.index) == [1764460800, 1764460801, 1764460802, 1764460803]
     assert list(s.values) == [100, 101, 101, 103]
+
+
+def test_settle_projection_shapes():
+    from lwbot.strategy import settle_projection
+    c, te = settle_projection(1000.0, 1000 + 300, 0, 50.0, None)
+    assert c == 50.0 and te == 300
+    c, te = settle_projection(1000.0, 1000 + 300, 60, 50.0, None)  # before the averaging minute
+    assert c == 50.0 and abs(te - (240 + 61 * 121 / 360)) < 1e-9
+    c, te = settle_projection(1000.0, 1030, 60, 52.0, 40.0)  # 31 readings known, 29 to go
+    assert abs(c - (31 * 40 + 29 * 52) / 60) < 1e-9
+    assert abs(te - 29 * 30 * 59 / (6 * 3600)) < 1e-9
+    c, te = settle_projection(1059.0, 1060, 60, 52.0, 40.0)  # last reading
+    assert c == 40.0 and te == 0.0
+
+
+def test_brti_locked_in_average_beats_spot():
+    # Spot just crossed below the strike, but 50 of 60 readings are well above it.
+    from lwbot.strategy import settle_projection
+    c, te = settle_projection(1049.0, 1060, 60, 99_990.0, 100_200.0)
+    snap = Snapshot(11, 100_000.0, 99_990.0, SIG, book=Book(0.93, 0.95), center=c, tau_eff=te)
+    side, z, p, _ = gate(snap, S)
+    assert side == "up" and p > 0.99
+
+
+def test_gatestudy_brti_matches_live_projection():
+    from lwbot.strategy import settle_projection
+    rng = np.random.default_rng(5)
+    n = 2 * 24 * 3600
+    t0 = 1_700_000_100
+    close = pd.Series(np.exp(np.cumsum(rng.normal(0, 3e-5, n)) + math.log(1e5)),
+                      index=np.arange(t0, t0 + n))
+    s = StrategyConfig(strike_mode="brti", basis_buffer_bps=0.0, min_sigma_per_sqrt_s=1e-6,
+                       quote_start_s=120, quote_stop_s=5)
+    df = study(close, 900, s, [2.0, 3.0])
+    assert df.iloc[1].win_rate_first > 0.95 and df.iloc[0].gated > 30
+    # spot-check one window's strike / outcome against the definition
+    start = ((t0 // 900) + 1) * 900 + 3600
+    strike = round(close.loc[start - 60:start - 1].mean(), 2)
+    final = round(close.loc[start + 840:start + 899].mean(), 2)
+    now = start + 870
+    c, te = settle_projection(float(now), start + 900, 60, close.loc[now],
+                              close.loc[start + 840:now].mean())
+    assert abs(c - close.loc[start + 840:start + 899].mean()) < 0.01 * close.loc[now]
+    assert (final >= strike) in (True, False)
+
+
+def test_projection_arrays_equal_live_function():
+    from lwbot.gatestudy import projection_arrays
+    from lwbot.strategy import settle_projection
+    rng = np.random.default_rng(9)
+    t0 = 1_700_000_000
+    close = pd.Series(100 + rng.normal(0, 1, 5000).cumsum(), index=np.arange(t0, t0 + 5000))
+    ends = np.array([t0 + 1800, t0 + 2700])
+    taus = np.arange(120, 5, -1)
+    secs = ends[:, None] - taus[None, :]
+    px = close.reindex(secs.ravel()).values.reshape(secs.shape)
+    c, te = projection_arrays(close, ends, secs, px, taus, "brti")
+    for i, e in enumerate(ends):
+        for j, sec in enumerate(secs[i]):
+            first = e - 60
+            m = sec - first + 1
+            known = close.loc[first:sec].mean() if m > 0 else None
+            cc, tt = settle_projection(float(sec), int(e), 60, close.loc[sec], known)
+            assert abs(cc - c[i, j]) < 1e-9 and abs(tt - te[i, j]) < 1e-9

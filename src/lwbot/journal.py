@@ -12,7 +12,7 @@ import csv
 from pathlib import Path
 
 HEADERS = {
-    "ticks": ["ts", "window_start", "tau_s", "strike", "spot", "sigma", "z", "flow", "flow_vol",
+    "ticks": ["ts", "window_start", "tau_s", "strike", "spot", "center", "sigma", "z", "flow", "flow_vol",
               "up_bid", "up_ask", "ta_trend", "ta_rsi", "decision", "side", "price", "p_win"],
     "orders": ["ts", "window_start", "slug", "mode", "event", "side", "price", "shares",
                "order_id", "note"],

@@ -36,7 +36,9 @@ class StrategyConfig:
     ta_max_against: float | None = None   # skip if 1m trend_score opposes our side by more
     rsi_exhaustion: float | None = None   # skip Up if RSI >= this (Down if RSI <= 100 - this)
     # --- strike / settlement reference ---
-    strike_mode: str = "point"       # "point" (price at window start) or "twap60"
+    # brti   = Polymarket US rule: average of the 60 one-second readings BEFORE the open/close
+    # point  = single price at the open/close; twap60 = average of the 60 s AFTER the open
+    strike_mode: str = "brti"
 
 
 @dataclass
@@ -73,6 +75,8 @@ class Config:
     timeframe: str = "15m"
     mode: str = "paper"              # paper | live
     poll_seconds: float = 0.5
+    # Venues averaged (median) into the BRTI stand-in price
+    feed_venues: list[str] = field(default_factory=lambda: ["coinbase", "kraken", "bitstamp", "gemini"])
     vol_halflife_s: float = 900.0    # EWMA half-life for 1-second volatility
     data_dir: str = "data"
     log_dir: str = "logs"
@@ -108,8 +112,10 @@ class Config:
             raise ValueError("need 0 < quote_stop_s < quote_start_s < window length")
         if not (0.5 < s.min_bid <= s.max_bid < 1.0):
             raise ValueError("need 0.5 < min_bid <= max_bid < 1")
-        if s.strike_mode not in ("point", "twap60"):
-            raise ValueError("strike_mode must be 'point' or 'twap60'")
+        if s.strike_mode not in ("brti", "point", "twap60"):
+            raise ValueError("strike_mode must be 'brti', 'point' or 'twap60'")
+        if not self.feed_venues:
+            raise ValueError("feed_venues must list at least one venue")
         if self.mode not in ("paper", "live"):
             raise ValueError("mode must be 'paper' or 'live'")
 

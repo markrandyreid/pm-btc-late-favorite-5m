@@ -15,8 +15,8 @@ In the last 90 seconds of each window (until 20 s before the close), rest a **po
 
 | Check | Rule |
 |---|---|
-| **Distance gate** | `abs(ln(S/K)) > k_sigma * sigma_1s * sqrt(seconds_left) + basis_buffer`, where K is the strike (price at the window open) and sigma is the EWMA volatility of 10-second returns |
-| **Flow filter** | Coinbase taker flow over the last few seconds isn't running hard against that side |
+| **Distance gate** | `abs(ln(S/K)) > k_sigma * sigma_1s * sqrt(tau_eff) + basis_buffer`, where K is the strike, S is the projected settlement value, tau_eff is the effective time left (see below) and sigma is the EWMA volatility of 10-second returns |
+| **Flow filter** | taker flow across the feed's exchanges over the last few seconds isn't running hard against that side |
 | **1-minute TA (optional)** | the 1-minute candlestick trend (RSI, EMA 9/21 cross, MACD, VWAP) isn't pointing against that side, and RSI isn't stretched to an extreme in that direction. Off until the tuner shows it helps |
 | **Market agrees** | the Polymarket book's best bid on that side is at least `min_book_bid` (85c) |
 | **Edge** | model `P(win) - bid >= min_edge`. Maker orders pay no fee, so that is the whole edge |
@@ -25,9 +25,11 @@ The bid improves the best bid by one tick (front of the queue), capped at `max_b
 **cancelled immediately** if any check fails, re-posted if the best price moves, and always cancelled
 at the cutoff. There is one order and one position per window, and one open position at a time.
 
-**Why the 5-minute version is stricter.** A Stanford/SMU study found the 5-minute settlement
-design invites spot manipulation in the final seconds (the effect mostly disappears at 15 minutes).
-This bot therefore stops quoting **20 s before the close**, uses a wider gate (`k_sigma: 3.0`) and a lower
+**Why the 5-minute version is stricter.** A Stanford/SMU study found 5-minute settlement on
+Polymarket's international site invited spot manipulation in the final seconds (much less at 15
+minutes). Polymarket US settles on a 60-second average of a multi-exchange index, which should
+blunt that, but the 5-minute window still leaves less room for error. This bot therefore stops
+quoting **20 s before the close**, uses a wider gate (`k_sigma: 3.0`) and a lower
 bid cap (`max_bid: 0.95`) than the 15-minute bot. If the gate study shows the leader flipping more often
 here, raise `quote_stop_s` further before raising anything else.
 
@@ -81,10 +83,35 @@ python -m lwbot run
 python -m lwbot report
 ```
 
+## Settlement: CF Benchmarks BRTI, 60-second averages
+
+Polymarket US's BTC Up or Down rules say the market settles on **CF Benchmarks' Bitcoin
+Real-Time Index (BRTI)**, not on any single exchange. Both the start and end values are the
+simple average of 60 BRTI readings taken in the **minute before** each time, rounded to the
+cent. Up wins if end >= start.
+
+The bot follows that rule exactly (`strike_mode: brti`):
+
+- **Price feed.** BRTI itself is a licensed index, so the bot builds a stand-in from public
+  trades on Coinbase, Kraken, Bitstamp and Gemini (`feed_venues`). Each second it takes the
+  **median** of each exchange's latest price, using only exchanges that traded in the last 10 s.
+  The median ignores a single venue's spike. Order flow and 1-minute candles use the same
+  combined feed. `basis_buffer_bps` covers the small gap between this stand-in and the real BRTI.
+- **Strike.** The average of the 60 readings before the window opens. It's known the moment
+  the window starts, so the bot must be running at least a minute before a window to trade it.
+- **Projected settlement.** Inside the final minute, readings are being locked in. The bot
+  projects the final average as (known readings + current price x readings left) / 60, and
+  shrinks the uncertainty to match: with 30 s left about half the average is already fixed,
+  so the effective time left is about 2.4 s, not 30 s. Before the final minute the averaging
+  itself removes uncertainty too (about 40 s worth). The gate, the model probability and the
+  replay in `gatestudy` all use this same math.
+- **Paper settlement** uses the same 60-second averages from the feed, rounded to the cent.
+  Live trades use Polymarket's own settlement.
+
 ## 1-minute candlestick trend analysis
 
-The bot builds 1-minute OHLCV candles from the Coinbase trade feed (seeded with the last 5 hours
-of candles at startup) and, once per completed bar, computes:
+The bot builds 1-minute OHLCV candles from the combined price feed (seeded with the last 5 hours
+of Coinbase candles at startup) and, once per completed bar, computes:
 
 | Indicator | Settings | Vote in `trend_score` |
 |---|---|---|
@@ -162,8 +189,8 @@ post-only Up and Down order on the current window. Confirm:
   `shares` is below the minimum or the tick doesn't fit its 1c price grid, so `shares: 1`
   (about $0.90-0.97 a trade, under the $1.50 cap) works wherever the minimum is 1 contract or less.
 
-Also confirm how Polymarket US sets the strike. The bot assumes the **price at the window open**
-(`strike_mode: point`); switch to `twap60` if the market uses a 60-second average.
+The settlement rule is already confirmed (BRTI, 60-second averages; see "Settlement" above). If
+Polymarket US ever changes it, `strike_mode` also supports `point` (single price) and `twap60`.
 
 ### Safety controls
 
@@ -204,7 +231,7 @@ src/lwbot/
   bot.py                 per-window state machine, paper/live, settlement, retrain trigger
   tune.py                self-tuning of k_sigma / max_bid
   gatestudy.py           historical replay of the gate on Binance 1 s data
-  feed_coinbase.py       live BTC trades -> prices, volatility, taker-flow imbalance
+  feed.py                BRTI stand-in from 4 exchanges -> prices, volatility, taker flow
   exec_polymarket_us.py  Polymarket US adapter (post-only orders)
   risk.py                pre-trade checks
   report.py              validation stats

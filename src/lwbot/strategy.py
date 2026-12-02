@@ -3,9 +3,11 @@
 In the last `quote_start_s` seconds of a window (until `quote_stop_s` before the close),
 rest a post-only bid at 90-96c on the side that is currently winning, but only when:
 
-  1. Distance gate. The reference price is far enough from the strike that a reversal
-     is unlikely in the time left:
-         |ln(S / K)| > k * sigma_1s * sqrt(tau) + basis_buffer
+  1. Distance gate. The projected settlement value is far enough from the strike that a
+     reversal is unlikely in the time left:
+         |ln(S / K)| > k * sigma_1s * sqrt(tau_eff) + basis_buffer
+     Polymarket US settles on a 60-second average of BRTI (strike_mode "brti"), so S is the
+     projected average and tau_eff shrinks as readings get locked in (see settle_projection).
   2. Flow filter. Recent Coinbase taker flow is not running hard against that side.
      Optional 1-minute candlestick filters (trend score, RSI exhaustion; see ta.py).
   3. Market agreement. The Polymarket book also has that side as a clear favorite.
@@ -69,6 +71,8 @@ class Snapshot:
     flow_vol: float = 0.0  # BTC volume behind `flow`
     book: Book | None = None
     ta: TAState | None = None  # 1-minute candlestick indicators
+    center: float | None = None   # projected settlement value (None = use spot)
+    tau_eff: float | None = None  # effective seconds of uncertainty left (None = tau_s)
 
 
 @dataclass
@@ -82,15 +86,47 @@ class Decision:
     joined: bool = False   # True if our price equals the existing best bid (back of queue)
 
 
+def settle_projection(now: float, end: int, avg_s: int, spot: float,
+                      known_avg: float | None) -> tuple[float, float]:
+    """Projected settlement value and effective seconds of variance left.
+
+    Polymarket US settles on the simple average of `avg_s` one-second BRTI readings taken at
+    seconds end-avg_s ... end-1. Modelling price as a random walk from `spot`:
+
+      * before the averaging minute starts (pre = end - avg_s - now seconds away), the final
+        value is centred on spot with variance sigma^2 * (pre + (A+1)(2A+1)/(6A));
+      * inside it, m readings are already known (average `known_avg`) and r = A - m remain:
+        centre = (m * known_avg + r * spot) / A,  variance = sigma^2 * r(r+1)(2r+1) / (6A^2).
+
+    With avg_s = 0 (point settlement) this returns (spot, seconds to the close).
+    """
+    tau = end - now
+    if avg_s <= 0:
+        return spot, max(tau, 0.0)
+    a = avg_s
+    now_s = int(now)
+    first = end - a
+    if now_s < first:
+        return spot, (first - now_s) + (a + 1) * (2 * a + 1) / (6 * a)
+    m = min(now_s - first + 1, a)
+    r = a - m
+    centre = spot if known_avg is None else (m * known_avg + r * spot) / a
+    return centre, r * (r + 1) * (2 * r + 1) / (6 * a * a)
+
+
 def gate(snap: Snapshot, s: StrategyConfig) -> tuple[str | None, float, float, str]:
     """Distance gate only. Returns (side, z, p_win, reason); side is None if it fails."""
     sigma = max(snap.sigma or 0.0, s.min_sigma_per_sqrt_s)
-    d = math.log(snap.spot / snap.strike)
+    ref = snap.center if snap.center is not None else snap.spot
+    tau = snap.tau_eff if snap.tau_eff is not None else snap.tau_s
+    d = math.log(ref / snap.strike)
     if d == 0:
         return None, 0.0, 0.5, "at strike"
     side = "up" if d > 0 else "down"
     buffer = s.basis_buffer_bps / 1e4
-    scale = sigma * math.sqrt(max(snap.tau_s, 1e-9))
+    if tau <= 1e-9:  # outcome already locked in (by our reference)
+        return side, float("inf"), 1.0, "ok"
+    scale = sigma * math.sqrt(tau)
     z = abs(d) / scale
     if abs(d) <= s.k_sigma * scale + buffer:
         return None, z, norm_cdf(z), f"distance gate (z={z:.2f} < k={s.k_sigma})"

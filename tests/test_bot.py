@@ -2,7 +2,7 @@ import pandas as pd
 
 from lwbot.bot import Bot
 from lwbot.config import Config, RiskConfig, StrategyConfig
-from lwbot.feed_coinbase import CoinbaseFeed
+from lwbot.feed import CoinbaseFeed
 from lwbot.strategy import Book
 
 T0 = 1_700_000_100 // 900 * 900 + 900  # a 15m window start
@@ -31,12 +31,12 @@ def make(tmp_path, **risk):
     feed.seed_sigma = 3e-5
     feed.sigma_per_sqrt_s = lambda now, hl: 3e-5  # isolate the bot logic from vol estimation
     pm = FakePM()
-    return Bot(cfg, live=False, exchange=pm, feed=feed, started_at=T0 - 100), pm, feed
+    return Bot(cfg, live=False, exchange=pm, feed=feed, started_at=T0 - 120), pm, feed
 
 
 def run(bot, feed, prices):
     """prices: dict second -> price; feeds trades then ticks every second."""
-    for t in range(T0 - 5, T0 + 900 + 10):
+    for t in range(T0 - 90, T0 + 900 + 10):
         if t in prices:
             feed.on_trade(t, prices[t], 0.01, True, recv_time=t)
         bot.tick(t + 0.5)
@@ -44,9 +44,9 @@ def run(bot, feed, prices):
 
 def test_paper_cycle_fill_and_win(tmp_path):
     bot, pm, feed = make(tmp_path)
-    prices = {t: 100_000.0 for t in range(T0 - 5, T0 + 700)}
+    prices = {t: 100_000.0 for t in range(T0 - 90, T0 + 700)}
     prices.update({t: 100_500.0 for t in range(T0 + 700, T0 + 911)})
-    for t in range(T0 - 5, T0 + 911):
+    for t in range(T0 - 90, T0 + 911):
         if t in prices:
             feed.on_trade(t, prices[t], 0.01, True, recv_time=t)
         if t == T0 + 900 - 60:  # someone sells into our 0.94 bid
@@ -62,13 +62,13 @@ def test_paper_cycle_fill_and_win(tmp_path):
 
 def test_no_quote_near_strike_and_cancel_at_cutoff(tmp_path):
     bot, pm, feed = make(tmp_path)
-    run(bot, feed, {t: 100_000.0 + (t % 3) for t in range(T0 - 5, T0 + 911)})
+    run(bot, feed, {t: 100_000.0 + (t % 3) for t in range(T0 - 90, T0 + 911)})
     assert not (tmp_path / "logs" / "trades.csv").exists()
 
 
 def test_cancel_when_gate_fails(tmp_path):
     bot, pm, feed = make(tmp_path)
-    prices = {t: 100_000.0 for t in range(T0 - 5, T0 + 780)}
+    prices = {t: 100_000.0 for t in range(T0 - 90, T0 + 780)}
     prices.update({t: 100_500.0 for t in range(T0 + 780, T0 + 800)})   # gate opens
     prices.update({t: 100_010.0 for t in range(T0 + 800, T0 + 911)})   # back near strike
     run(bot, feed, prices)
@@ -80,7 +80,7 @@ def test_cancel_when_gate_fails(tmp_path):
 def test_kill_switch_blocks(tmp_path):
     bot, pm, feed = make(tmp_path)
     (tmp_path / "STOP").write_text("")
-    prices = {t: 100_000.0 for t in range(T0 - 5, T0 + 700)}
+    prices = {t: 100_000.0 for t in range(T0 - 90, T0 + 700)}
     prices.update({t: 100_500.0 for t in range(T0 + 700, T0 + 911)})
     run(bot, feed, prices)
     assert not (tmp_path / "logs" / "orders.csv").exists()
@@ -89,7 +89,7 @@ def test_kill_switch_blocks(tmp_path):
 def test_started_mid_window_skips(tmp_path):
     bot, pm, feed = make(tmp_path)
     bot.started_at = T0 + 10
-    prices = {t: 100_000.0 for t in range(T0 - 5, T0 + 700)}
+    prices = {t: 100_000.0 for t in range(T0 - 90, T0 + 700)}
     prices.update({t: 100_500.0 for t in range(T0 + 700, T0 + 911)})
     run(bot, feed, prices)
     assert not (tmp_path / "logs" / "orders.csv").exists()
@@ -113,7 +113,7 @@ def test_feed_sigma_and_flow():
 def test_market_rules_block_too_small_order(tmp_path):
     bot, pm, feed = make(tmp_path)
     pm.market_rules = lambda slug: {"min_qty": 5.0, "tick": 0.01}
-    prices = {t: 100_000.0 for t in range(T0 - 5, T0 + 700)}
+    prices = {t: 100_000.0 for t in range(T0 - 90, T0 + 700)}
     prices.update({t: 100_500.0 for t in range(T0 + 700, T0 + 911)})
     run(bot, feed, prices)
     assert not (tmp_path / "logs" / "orders.csv").exists()

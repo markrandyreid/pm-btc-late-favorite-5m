@@ -19,11 +19,11 @@ import time
 from dataclasses import dataclass, field
 
 from .config import Config
-from .feed_coinbase import CoinbaseFeed
+from .feed import BRTI_AVG_S, PriceFeed
 from .journal import Journal
 from .notify import Notifier
 from .risk import RiskManager
-from .strategy import TICK, Book, Decision, Snapshot, evaluate, paper_fill
+from .strategy import TICK, Book, Decision, Snapshot, evaluate, paper_fill, settle_projection
 from .ta import TAState, latest as ta_latest
 from .windows import Window, current_window
 
@@ -87,7 +87,7 @@ class Bot:
             from .exec_polymarket_us import PolymarketUS
             exchange = PolymarketUS(cfg, authenticated=self.live)
         self.pm = exchange
-        self.feed = feed or CoinbaseFeed()
+        self.feed = feed or PriceFeed(cfg.feed_venues)
         self.risk = RiskManager(cfg.risk)
         self.journal = Journal(cfg.log_dir)
         self.windows: dict[int, WindowState] = {}
@@ -237,8 +237,9 @@ class Bot:
             return
         sigma = self.feed.sigma_per_sqrt_s(now, self.cfg.vol_halflife_s) or 0.0
         flow, flow_vol = self.feed.flow_imbalance(now, s.ofi_lookback_s)
+        center, tau_eff = self._projection(ws, now)
         snap = Snapshot(tau, ws.strike, self.feed.last_price, sigma, flow, flow_vol,
-                        self._book_ex_self(book, ws.order), self._ta_state(now))
+                        self._book_ex_self(book, ws.order), self._ta_state(now), center, tau_eff)
         d = evaluate(snap, s)
         self._log_tick(ws, now, snap, book, d)
 
@@ -256,6 +257,19 @@ class Bot:
             self._place(ws, d, now)
         else:
             self._note(ws, d.reason)
+
+    def _projection(self, ws: WindowState, now: float) -> tuple[float, float]:
+        """Projected settlement value and effective time left for this window's rule."""
+        mode = self.cfg.strategy.strike_mode
+        spot = self.feed.last_price
+        end = ws.w.end
+        if mode == "point":
+            return settle_projection(now, end, 0, spot, None)
+        # brti and twap60 both settle on the average of the 60 readings before the close
+        first = end - BRTI_AVG_S
+        m = int(now) - first + 1
+        known = self.feed.twap(first, m) if 0 < m <= BRTI_AVG_S else None
+        return settle_projection(now, end, BRTI_AVG_S, spot, known)
 
     def _rules_problem(self, slug: str) -> str | None:
         """Check the market's minimum quantity and tick size against our orders."""
@@ -293,7 +307,15 @@ class Bot:
         if self.started_at > w.start - 1:
             ws.skip = "bot started mid-window (strike unknown)"
             return False
-        if self.cfg.strategy.strike_mode == "point":
+        mode = self.cfg.strategy.strike_mode
+        if mode == "brti":  # average of the 60 readings before the open: known at the open
+            if self.started_at > w.start - BRTI_AVG_S - 1:
+                ws.skip = "bot started less than a minute before the window (strike unknown)"
+                return False
+            if now < w.start:
+                return False
+            ws.strike = self.feed.brti_ref(w.start)
+        elif mode == "point":
             if now < w.start + 1:
                 return False
             ws.strike = self.feed.price_at(w.start)
@@ -491,16 +513,22 @@ class Bot:
                 return s >= 0.5, None, "polymarket"
             if now < w.end + LIVE_SETTLE_GIVEUP_S:
                 return None, None, ""
-        if now < w.end + SETTLE_GRACE_S + (60 if self.cfg.strategy.strike_mode == "twap60" else 0):
+        if now < w.end + SETTLE_GRACE_S:
             return None, None, ""
-        if self.cfg.strategy.strike_mode == "point":
+        mode = self.cfg.strategy.strike_mode
+        if mode == "point":
             close = self.feed.price_at(w.end)
+        elif mode == "brti":
+            close = self.feed.brti_ref(w.end)
         else:
             close = self.feed.twap(w.end - 60, 60)
         if close is None or ws.strike is None:
             log.error("window %s: cannot determine outcome; marking as loss", w.start)
             return (ws.position.side == "down") if ws.position else False, None, "unknown"
-        return close >= ws.strike, close, "coinbase"
+        if mode == "brti":  # Polymarket rounds both values to the cent
+            close, strike = round(close, 2), round(ws.strike, 2)
+            return close >= strike, close, "feed"
+        return close >= ws.strike, close, "feed"
 
     # ================= logging =================
     def _note(self, ws: WindowState, reason: str) -> None:
@@ -516,7 +544,8 @@ class Bot:
     def _log_tick(self, ws, now, snap: Snapshot, book: Book, d: Decision) -> None:
         self.journal.write("ticks", dict(ts=round(now, 2), window_start=ws.w.start,
                                          tau_s=round(snap.tau_s, 1), strike=snap.strike,
-                                         spot=snap.spot, sigma=snap.sigma, z=d.z or 0.0,
+                                         spot=snap.spot, center=snap.center, sigma=snap.sigma,
+                                         z=d.z or 0.0,
                                          flow=round(snap.flow, 3), flow_vol=round(snap.flow_vol, 4),
                                          up_bid=book.up_bid, up_ask=book.up_ask,
                                          ta_trend=round(snap.ta.trend_score, 3) if snap.ta else "",

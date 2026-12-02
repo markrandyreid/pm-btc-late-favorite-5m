@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 
 from lwbot.config import StrategyConfig
-from lwbot.feed_coinbase import CoinbaseFeed
+from lwbot.feed import CoinbaseFeed
 from lwbot.gatestudy import minute_bars, study
 from lwbot.strategy import Book, Snapshot, evaluate
 from lwbot.ta import TAState, indicators, latest, rsi, ta_blocks
