@@ -3,10 +3,14 @@
 US residents must trade on Polymarket US, not the international CLOB.
 Keys: https://polymarket.us/developer (after KYC) -> POLYMARKET_KEY_ID / POLYMARKET_SECRET_KEY.
 
-Verify once on your account before going live (`python -m lwbot check`):
-  * the slug format of the BTC Up/Down markets for your timeframe;
-  * how BUY_SHORT ("Down") prices are expressed -> config `short_price_convention`;
-  * that post-only (participateDontInitiate) maker orders show zero commission.
+From the Polymarket US API docs (docs.polymarket.us, Orders API overview):
+  * price.value is ALWAYS the long-side (Up) price, whatever the intent, so buying Down
+    at 0.94 is sent as BUY_SHORT with price 0.06 (config short_price_convention: long_side);
+  * each market sets its own minimumTradeQty (in contracts, can be fractional, e.g. 0.01)
+    and orderPriceMinTickSize; a mis-ticked price is rejected, not rounded;
+  * participateDontInitiate=true makes an order maker-only (rejected if it would match).
+The bot reads minimumTradeQty / orderPriceMinTickSize per market (market_rules) and skips a
+window whose rules its order wouldn't meet. `python -m lwbot check` prints them.
 """
 from __future__ import annotations
 
@@ -96,6 +100,19 @@ class PolymarketUS:
         resp = self.client.search.query({"query": self.cfg.market_search_query,
                                          "limit": limit, "status": "active"})
         return list(iter_btc_updown_markets(resp.get("events", []), loose=True))
+
+    def market_rules(self, slug: str) -> dict[str, float | None]:
+        """minimumTradeQty and orderPriceMinTickSize for a market (None if not reported)."""
+        resp = self.client.markets.retrieve_by_slug(slug)
+        m = resp.get("market", resp) if isinstance(resp, dict) else {}
+
+        def num(k: str) -> float | None:
+            v = m.get(k)
+            try:
+                return float(v) if v is not None else None
+            except (TypeError, ValueError):
+                return None
+        return {"min_qty": num("minimumTradeQty"), "tick": num("orderPriceMinTickSize")}
 
     # ---------- market data ----------
     def book(self, slug: str) -> Book | None:

@@ -108,3 +108,21 @@ def test_feed_sigma_and_flow():
     flow, vol = feed.flow_imbalance(3599, 20)
     assert abs(flow - 0.5) < 0.11 and abs(vol - 2.0) < 1e-9
     assert feed.price_at(3599) == p
+
+
+def test_market_rules_block_too_small_order(tmp_path):
+    bot, pm, feed = make(tmp_path)
+    pm.market_rules = lambda slug: {"min_qty": 5.0, "tick": 0.01}
+    prices = {t: 100_000.0 for t in range(T0 - 5, T0 + 700)}
+    prices.update({t: 100_500.0 for t in range(T0 + 700, T0 + 911)})
+    run(bot, feed, prices)
+    assert not (tmp_path / "logs" / "orders.csv").exists()
+    assert "below the market minimum" in bot.windows[T0].skip
+
+
+def test_market_rules_fractional_min_and_half_cent_tick_ok(tmp_path):
+    bot, pm, feed = make(tmp_path)
+    pm.market_rules = lambda slug: {"min_qty": 0.01, "tick": 0.005}
+    assert bot._rules_problem("x") is None
+    pm.market_rules = lambda slug: {"min_qty": 0.01, "tick": 0.03}
+    assert "tick" in bot._rules_problem("x")

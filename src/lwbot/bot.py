@@ -209,6 +209,11 @@ class Bot:
                 ws.skip = "no market found"
                 log.warning("window %s: no Polymarket market found", ws.w.start)
                 return
+            why = self._rules_problem(ws.slug)
+            if why:
+                ws.skip = why
+                log.warning("window %s: %s", ws.w.start, why)
+                return
         try:
             book = self.pm.book(ws.slug)
         except Exception as e:  # noqa: BLE001
@@ -251,6 +256,25 @@ class Bot:
             self._place(ws, d, now)
         else:
             self._note(ws, d.reason)
+
+    def _rules_problem(self, slug: str) -> str | None:
+        """Check the market's minimum quantity and tick size against our orders."""
+        fn = getattr(self.pm, "market_rules", None)
+        if fn is None:
+            return None
+        try:
+            r = fn(slug)
+        except Exception as e:  # noqa: BLE001 - don't block trading on a metadata hiccup
+            log.warning("could not read market rules for %s: %s", slug, e)
+            return None
+        shares = self.cfg.risk.shares
+        if r.get("min_qty") and shares + 1e-9 < r["min_qty"]:
+            return (f"risk.shares={shares} is below the market minimum of {r['min_qty']} "
+                    "contracts; raise shares (and max_cost_usd)")
+        tick = r.get("tick")
+        if tick and abs(round(TICK / tick) * tick - TICK) > 1e-9:
+            return f"market tick {tick} doesn't divide the bot's 1c price grid"
+        return None
 
     def _ta_state(self, now: float) -> TAState | None:
         """1-minute indicators, recomputed once per completed bar."""

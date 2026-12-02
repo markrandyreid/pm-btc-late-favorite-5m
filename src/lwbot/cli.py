@@ -65,6 +65,8 @@ def main(argv: list[str] | None = None) -> None:
         if not slug:
             raise SystemExit("no market found; set market_slug_override in config.yaml")
         print("book (Up side):", pm.book(slug))
+        print("market rules:", pm.market_rules(slug),
+              "(min_qty = minimumTradeQty in contracts, tick = orderPriceMinTickSize)")
         for side in ("up", "down"):
             print(f"--- preview BUY {side} x{cfg.risk.shares} @ {a.price:.2f} (post-only) ---")
             print(json.dumps(pm.preview(slug, side, a.price, cfg.risk.shares), indent=2, default=str))

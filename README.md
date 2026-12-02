@@ -154,10 +154,13 @@ Before the first live run, `python -m lwbot check --price 0.90` **previews** (do
 post-only Up and Down order on the current window. Confirm:
 - the market slug is right;
 - the Down price convention matches `short_price_convention`;
-- maker commission shows as zero;
-- the minimum order size. `shares: 1` keeps each trade under the $1.50 cap, but if Polymarket US
-  enforces a 5-share minimum like the international exchange, you need `shares: 5`, which means
-  roughly $4.50-4.85 per trade and a `max_cost_usd` to match.
+- maker commission shows as zero (third-party summaries of the Polymarket US fee schedule describe
+  a taker fee and a maker *rebate*; makers pay nothing);
+- the market rules it prints. Per the Polymarket US API docs, each market sets its own
+  `minimumTradeQty` (in contracts, and it can be fractional, such as 0.01) and
+  `orderPriceMinTickSize`. The bot reads both for every market and skips a window if
+  `shares` is below the minimum or the tick doesn't fit its 1c price grid, so `shares: 1`
+  (about $0.90-0.97 a trade, under the $1.50 cap) works wherever the minimum is 1 contract or less.
 
 Also confirm how Polymarket US sets the strike. The bot assumes the **price at the window open**
 (`strike_mode: point`); switch to `twap60` if the market uses a 60-second average.

@@ -14,7 +14,7 @@ log_dir: logs
 # template once `python -m lwbot markets` shows you the slug format, e.g. "btc-updown-5m-{start}"
 market_search_query: "Bitcoin Up or Down"
 market_slug_override: ""
-short_price_convention: long_side  # how BUY_SHORT (Down) prices are expressed; verify with `check`
+short_price_convention: long_side  # Polymarket US docs: price.value is always the Up-side price
 
 strategy:
   quote_start_s: 90        # start quoting this many seconds before the close
@@ -37,7 +37,7 @@ strategy:
   strike_mode: point        # point = price at the window open; twap60 = 60 s average
 
 risk:
-  shares: 1                 # per order. Raise to 5 if Polymarket US enforces a 5-share minimum
+  shares: 1                 # per order; the bot checks each market's minimumTradeQty
   max_cost_usd: 1.50        # hard cap per trade
   bankroll_usd: 10
   max_daily_loss_usd: 5     # bot stops opening orders for the rest of the UTC day
