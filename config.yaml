@@ -3,9 +3,9 @@ timeframe: 5m
 
 # paper = simulate fills against real Polymarket US books (default)
 # live  = real orders; ALSO needs `run --live`, LWBOT_LIVE_CONFIRM and API keys (see README)
-mode: paper
+mode: live
 
-poll_seconds: 0.5
+poll_seconds: 1.0   # 2026-12-03: was 0.5; Cloudflare rate-limited (error 1015) the book requests
 # Exchanges whose trades are combined (median) into the BRTI stand-in price
 feed_venues: [coinbase, kraken, bitstamp, gemini]
 vol_halflife_s: 600       # EWMA half-life for 1-second volatility
@@ -15,7 +15,7 @@ log_dir: logs
 # Market discovery: leave the override empty to match on start/end time, or set a
 # template once `python -m lwbot markets` shows you the slug format, e.g. "btc-updown-5m-{start}"
 market_search_query: "Bitcoin Up or Down"
-market_slug_override: ""
+market_slug_override: "cpc-btc-updown-5m-{start_dt:%Y-%m-%d-%H%M}z"   # 2026-12-02: discovery matched the other timeframe (start times not reported)
 short_price_convention: long_side  # Polymarket US docs: price.value is always the Up-side price
 
 strategy:

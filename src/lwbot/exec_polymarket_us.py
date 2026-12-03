@@ -15,8 +15,10 @@ window whose rules its order wouldn't meet. `python -m lwbot check` prints them.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 import os
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -44,6 +46,64 @@ def _px(level: dict[str, Any]) -> float:
     return float(level["px"]["value"])
 
 
+class Blocked(Exception):
+    """Polymarket / Cloudflare refused the request (rate limit), or we're pausing after one."""
+
+
+def _is_block(e: Exception) -> bool:
+    """HTTP 429, or Cloudflare's 'Access denied' / error 1015 page (rate limiting by IP)."""
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    text = str(e)[:4000].lower()
+    return status == 429 or "error 1015" in text or "error-1015" in text or (
+        "cloudflare" in text and "access denied" in text) or "rate limit exceeded" in text
+
+
+class BlockGuard:
+    """After a block, pause API calls (1 s, doubling to 8 s while blocks keep coming, as the
+    Polymarket US docs advise) and keep a running count in logs/blocks.json for the Slack monitor."""
+
+    BASE_S, MAX_S, STREAK_WINDOW_S = 1.0, 8.0, 15.0
+
+    def __init__(self, path: str | None):
+        self.path = path
+        self.until = 0.0
+        self.pause = 0.0
+        self.last = 0.0
+        self.stats = {"total": 0, "day": "", "today": 0, "last_ts": None}
+        if path and os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    self.stats.update(json.load(f))
+            except (OSError, ValueError):
+                pass
+
+    def check(self, what: str) -> None:
+        left = self.until - time.time()
+        if left > 0:
+            raise Blocked(f"{what} skipped: pausing {left:.1f}s after a Polymarket rate-limit block")
+
+    def record(self, what: str) -> Blocked:
+        now = time.time()
+        self.pause = min(self.pause * 2, self.MAX_S) if now - self.last < self.STREAK_WINDOW_S and self.pause else self.BASE_S
+        self.last, self.until = now, now + self.pause
+        day = time.strftime("%Y-%m-%d", time.gmtime(now))
+        if self.stats.get("day") != day:
+            self.stats["day"], self.stats["today"] = day, 0
+        self.stats["total"] = int(self.stats.get("total") or 0) + 1
+        self.stats["today"] = int(self.stats.get("today") or 0) + 1
+        self.stats["last_ts"] = int(now)
+        if self.path:
+            try:
+                tmp = self.path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(self.stats, f)
+                os.replace(tmp, self.path)
+            except OSError as e:
+                log.warning("could not write %s: %s", self.path, e)
+        return Blocked(f"{what} blocked by Polymarket rate limit (block #{self.stats['total']}, "
+                       f"{self.stats['today']} today); pausing API calls {self.pause:.0f}s")
+
+
 @dataclass
 class OrderStatus:
     state: str
@@ -63,6 +123,22 @@ class PolymarketUS:
         self.client = Client(**kwargs)
         self.cfg = cfg
         self._slugs: dict[int, str | None] = {}
+        log_dir = getattr(cfg, "log_dir", None)
+        if log_dir:
+            os.makedirs(log_dir, exist_ok=True)
+        self.guard = BlockGuard(os.path.join(log_dir, "blocks.json") if log_dir else None)
+
+    def _call(self, what: str, fn, *args, critical: bool = False):
+        """Run one API call. Non-critical calls are skipped while pausing after a block;
+        cancels (critical) are always attempted so a resting order is never left behind."""
+        if not critical:
+            self.guard.check(what)
+        try:
+            return fn(*args)
+        except Exception as e:  # noqa: BLE001
+            if _is_block(e):
+                raise self.guard.record(what) from None
+            raise
 
     # ---------- discovery ----------
     def find_market(self, w: Window) -> str | None:
@@ -80,7 +156,7 @@ class PolymarketUS:
 
     def _discover(self, w: Window) -> str | None:
         try:
-            resp = self.client.events.list({
+            resp = self._call("discovery", self.client.events.list, {
                 "active": True, "limit": 100,
                 "endDateMin": _iso(w.end - 60), "endDateMax": _iso(w.end + 60),
             })
@@ -103,7 +179,7 @@ class PolymarketUS:
 
     def market_rules(self, slug: str) -> dict[str, float | None]:
         """minimumTradeQty and orderPriceMinTickSize for a market (None if not reported)."""
-        resp = self.client.markets.retrieve_by_slug(slug)
+        resp = self._call("market rules", self.client.markets.retrieve_by_slug, slug)
         m = resp.get("market", resp) if isinstance(resp, dict) else {}
 
         def num(k: str) -> float | None:
@@ -116,7 +192,7 @@ class PolymarketUS:
 
     # ---------- market data ----------
     def book(self, slug: str) -> Book | None:
-        data = self.client.markets.book(slug)["marketData"]
+        data = self._call("book", self.client.markets.book, slug)["marketData"]
         if data.get("state") not in (None, "MARKET_STATE_OPEN"):
             return None
         bids, offers = data.get("bids") or [], data.get("offers") or []
@@ -126,7 +202,7 @@ class PolymarketUS:
 
     def settlement(self, slug: str) -> float | None:
         try:
-            return float(self.client.markets.settlement(slug)["settlement"])
+            return float(self._call("settlement", self.client.markets.settlement, slug)["settlement"])
         except Exception:  # noqa: BLE001 - not settled yet
             return None
 
@@ -151,14 +227,14 @@ class PolymarketUS:
         return self.client.orders.preview({"request": self.maker_params(slug, side, price, shares)})
 
     def place_maker(self, slug: str, side: str, price: float, shares: int) -> str | None:
-        resp = self.client.orders.create(self.maker_params(slug, side, price, shares))
+        resp = self._call("place", self.client.orders.create, self.maker_params(slug, side, price, shares))
         return resp.get("id")
 
     def cancel(self, order_id: str, slug: str) -> None:
-        self.client.orders.cancel(order_id, {"marketSlug": slug})
+        self._call("cancel", self.client.orders.cancel, order_id, {"marketSlug": slug}, critical=True)
 
     def status(self, order_id: str, side: str) -> OrderStatus:
-        o = self.client.orders.retrieve(order_id)["order"]
+        o = self._call("order status", self.client.orders.retrieve, order_id)["order"]
         filled = int(float(o.get("cumQuantity") or 0))
         px = float((o.get("avgPx") or {}).get("value") or 0)
         if px:
@@ -166,7 +242,7 @@ class PolymarketUS:
         return OrderStatus(o.get("state", ""), filled, px, o.get("makerCommissionsBasisPoints"))
 
     def cancel_all(self, slugs: list[str] | None = None) -> None:
-        self.client.orders.cancel_all({"slugs": slugs} if slugs else None)
+        self._call("cancel all", self.client.orders.cancel_all, {"slugs": slugs} if slugs else None, critical=True)
 
     def close(self) -> None:
         self.client.close()
